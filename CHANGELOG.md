@@ -6,6 +6,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+## [0.24.8](https://github.com/rokucommunity/roku-debug/compare/0.24.7...v0.24.8) - 2026-12-11
+### Changed
+ - Security enhancements ([#437](https://github.com/rokucommunity/roku-debug/pull/437), [#446](https://github.com/rokucommunity/roku-debug/pull/446), [#447](https://github.com/rokucommunity/roku-debug/pull/447))
+ - Mask the device password and RCE token out of all log output ([#445](https://github.com/rokucommunity/roku-debug/pull/445))
+ - Bind breakpoints to every generated copy of a source line ([#444](https://github.com/rokucommunity/roku-debug/pull/444))
+ - upgrade to [brighterscript@0.73.9](https://github.com/rokucommunity/brighterscript/blob/v0.73.9/CHANGELOG.md#0739---2026-12-11). Notable changes since 0.73.7:
+     - Security enhancements ([#1951](https://github.com/rokucommunity/brighterscript/pull/1951), [#1955](https://github.com/rokucommunity/brighterscript/pull/1955), [#1974](https://github.com/rokucommunity/brighterscript/pull/1974), [#2014](https://github.com/rokucommunity/brighterscript/pull/2014))
+     - Scrape roku docs from the dev-doc gitlab repo ([#1981](https://github.com/rokucommunity/brighterscript/pull/1981))
+### Fixed
+ - Fix quadratic runtime-error regex on long console lines ([#443](https://github.com/rokucommunity/roku-debug/pull/443))
+ - Fix crash on continue/pause/step after the debug client closes ([#438](https://github.com/rokucommunity/roku-debug/pull/438))
+
+
+
 ## [0.24.7](https://github.com/rokucommunity/roku-debug/compare/0.24.6...v0.24.7) - 2026-10-20
 ### Fixed
  - Free the component library port before a restart relaunches ([#434](https://github.com/rokucommunity/roku-debug/pull/434))
