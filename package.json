@@ -1,6 +1,6 @@
 {
     "name": "roku-debug",
-    "version": "0.24.7",
+    "version": "0.24.8",
     "description": "Debug adapter for Roku application development using Node.js",
     "main": "dist/index.js",
     "scripts": {
@@ -89,7 +89,7 @@
         "@rokucommunity/logger": "^0.4.2",
         "@vscode/debugadapter": "^1.68.0",
         "@vscode/debugprotocol": "^1.68.0",
-        "brighterscript": "^0.73.7",
+        "brighterscript": "^0.73.9",
         "debounce": "^1.2.1",
         "eventemitter3": "^4.0.7",
         "fast-glob": "^3.2.11",
