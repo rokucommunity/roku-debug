@@ -6,6 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+## [0.24.9](https://github.com/rokucommunity/roku-debug/compare/0.24.8...v0.24.9) - 2026-12-15
+### Changed
+ - upgrade to [brighterscript@0.73.10](https://github.com/rokucommunity/brighterscript/blob/v0.73.10/CHANGELOG.md#07310---2026-12-15). Notable changes since 0.73.9:
+     - Log worker thread errors instead of crashing the host process ([#2021](https://github.com/rokucommunity/brighterscript/pull/2021))
+
+
+
 ## [0.24.8](https://github.com/rokucommunity/roku-debug/compare/0.24.7...v0.24.8) - 2026-12-11
 ### Changed
  - Security enhancements ([#437](https://github.com/rokucommunity/roku-debug/pull/437), [#446](https://github.com/rokucommunity/roku-debug/pull/446), [#447](https://github.com/rokucommunity/roku-debug/pull/447))
