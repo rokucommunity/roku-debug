@@ -349,7 +349,9 @@ describe('Util', () => {
         });
 
         it('should detect when a port is not in use', async () => {
-            assert.equal(false, await util.isPortInUse(port + 1));
+            //ask for a fresh free port rather than assuming `port + 1` is free (shared CI runners can have collisions).
+            //`port` is held by otherServer, so getPort() can't hand it back
+            assert.equal(false, await util.isPortInUse(await getPort()));
         });
 
         afterEach(() => {
