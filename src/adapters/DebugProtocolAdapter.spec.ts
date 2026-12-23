@@ -871,6 +871,55 @@ describe('DebugProtocolAdapter', function() {
             adapter['compileClient'].emit('close');
             expect(adapter['compileClientClosed'].isResolved).to.be.true;
         });
+
+        describe('early app exit', () => {
+            let exitCount: number;
+
+            beforeEach(async () => {
+                sinon.stub(adapter as any, 'settleCompileClient').resolves('');
+                sinon.stub(adapter as any, 'createRokuDeploySocket').returns(new FakeRokuDeploySocket());
+                exitCount = 0;
+                adapter.on('app-exit', () => exitCount++);
+                await adapter.processTelnetOutput();
+            });
+
+            const compileComplete = `12-17 22:30:56.700 sdkl [beacon.signal] |AppCompileComplete --------> Duration(122 ms)\r\n`;
+            const crash = `12-17 22:30:56.912 app  [scrpt.ctx.run.exit] UI: Exiting 'XXXXXX', id 'dev', EXIT_APP_ERROR, thrd 28634\r\n`;
+
+            async function receive(text: string) {
+                adapter['compileClient'].emit('data', Buffer.from(text));
+                //the adapter waits a little while before emitting 'app-exit'
+                await util.sleep(250);
+            }
+
+            it('emits a single `app-exit` when the app exits before opening the debug protocol port', async () => {
+                await receive(compileComplete + crash);
+                expect(exitCount).to.equal(1);
+                await receive(crash);
+                expect(exitCount).to.equal(1);
+            });
+
+            it('emits `app-exit` when the app starts and exits in the same chunk of output', async () => {
+                await receive(`------ Compiling dev 'XXXXXX' ------\r\n${compileComplete}------ Running dev 'XXXXXX' main ------\r\n${crash}`);
+                expect(exitCount).to.equal(1);
+            });
+
+            it('ignores the exit of the app that was running before this launch', async () => {
+                await receive(crash + compileComplete);
+                expect(exitCount).to.equal(0);
+            });
+
+            it('ignores the user leaving the app, because they can come back and finish the launch', async () => {
+                await receive(compileComplete + crash.replace('EXIT_APP_ERROR', 'EXIT_USER_NAV'));
+                expect(exitCount).to.equal(0);
+            });
+
+            it('leaves exits to the debug protocol client once the port is open', async () => {
+                await receive(`${compileComplete}12-17 22:30:56.800 sdkl [plg.dbg.conn.wait] Waiting for debugger on 192.168.1.32:8082\r\n`);
+                await receive(crash);
+                expect(exitCount).to.equal(0);
+            });
+        });
     });
 
     describe('getThreads', () => {

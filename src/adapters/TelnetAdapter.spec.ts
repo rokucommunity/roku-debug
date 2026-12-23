@@ -10,6 +10,7 @@ import { createSandbox } from 'sinon';
 import { rokuDeploy } from 'roku-deploy';
 import type { SocketOptions } from 'roku-deploy';
 import type { SinonStub } from 'sinon';
+import { util } from '../util';
 
 const sinon = createSandbox();
 
@@ -620,6 +621,144 @@ describe('TelnetAdapter ', () => {
                 device: { host: '127.0.0.1' },
                 port: 8085
             });
+        });
+    });
+
+    describe('app lifecycle', () => {
+        let socket: FakeRokuDeploySocket;
+        let events: string[];
+
+        beforeEach(async () => {
+            sinon.stub(rokuDeploy, 'keyPress').resolves();
+            sinon.stub(adapter as any, 'settleTelnetConnection').resolves('');
+            socket = new FakeRokuDeploySocket();
+            sinon.stub(adapter as any, 'createRokuDeploySocket').returns(socket);
+            events = [];
+            adapter.on('start', () => events.push('start'));
+            adapter.on('suspend', () => events.push('suspend'));
+            adapter.on('app-exit', () => events.push('app-exit'));
+
+            await adapter.connect();
+        });
+
+        const compileComplete = `12-23 19:52:02.895 sdkl [beacon.signal] |AppCompileComplete --------> Duration(122 ms)\r\n`;
+        const runEnter = `12-23 19:52:02.700 app  [scrpt.ctx.run.enter] UI: Entering '', id 'dev', thrd 25883\r\n`;
+        const running = `\r\n------ Running dev '' main ------\r\n`;
+        const exit = [
+            `12-23 19:52:03.079 app  [scrpt.ctx.run.exit] UI: Exiting '', id 'dev', EXIT_APP_ERROR, thrd 25883`,
+            `12-23 19:52:03.080 app  [beacon.signal] |AppExitComplete -----------> Duration(0 ms)`,
+            `12-23 19:52:03.080 app  [beacon.report] |AppExitComplete -----------> Duration(0 ms)`,
+            ``
+        ].join('\r\n');
+        //the adapter waits a little while before emitting 'app-exit'
+        const exitDelay = 250;
+
+        /**
+         * Send text from the device, then wait for the adapter to finish processing it and emit any resulting events
+         */
+        async function receive(text: string) {
+            socket.emit('data', Buffer.from(text));
+            await util.sleep(20);
+        }
+
+        it('emits `start` on activation when the app started before the sideload request finished', async () => {
+            await receive(runEnter);
+            await receive(compileComplete);
+            await receive(running);
+            expect(events).to.eql([]);
+
+            await adapter.activate();
+            await util.sleep(20);
+            expect(events).to.eql(['start']);
+        });
+
+        it('emits `start` when only the "Running dev" line arrives after activation', async () => {
+            await adapter.activate();
+            await receive([
+                `12-23 19:32:17.640 sdkl [scrpt.ctx.cmpl.time] Compiled '', id 'dev' in 68 ms (BCVer:0), thrd 18249`,
+                `12-23 19:32:17.640 sdkl [scrpt.proc.mkup.time] Processed markup dev '' in 0 milliseconds`,
+                ``,
+                `------ Compiling dev '' ------`,
+                `12-23 19:32:17.643 sdkl [scrpt.ctx.cmpl.time] Compiled '', id 'dev' in 2 ms (BCVer:0), thrd 18249`,
+                `12-23 19:32:17.645 sdkl [beacon.signal] |AppCompileComplete --------> Duration(116 ms)`,
+                ``
+            ].join('\r\n'));
+            expect(events).to.eql([]);
+
+            await receive([
+                ``,
+                `------ Running dev '' main ------`,
+                `12-23 19:32:17.827 sdkl [beacon.signal] |AppLaunchChainComplete ----> Duration(515 ms)`,
+                ``
+            ].join('\r\n'));
+            expect(events).to.eql(['start']);
+        });
+
+        it('emits `start` for [scrpt.ctx.run.enter]', async () => {
+            await adapter.activate();
+            await receive(runEnter);
+            expect(events).to.eql(['start']);
+        });
+
+        it('only emits `start` once when the device prints both messages', async () => {
+            await adapter.activate();
+            await receive(runEnter);
+            await receive(running);
+            expect(events).to.eql(['start']);
+        });
+
+        it('emits `start` and then a single `suspend` when the app stops right away', async () => {
+            await adapter.activate();
+            await receive(`${running}\r\nBrightscript Debugger> `);
+            expect(events).to.eql(['start', 'suspend']);
+        });
+
+        it('emits `start` when the app crashes in the same chunk of output as it started', async () => {
+            await adapter.activate();
+            await receive(`${running}Divide by Zero. (runtime error &h14) in pkg:/source/main.brs(12)\r\n`);
+            expect(events).to.eql(['start']);
+        });
+
+        it('emits `app-exit` when the app exits after activation', async () => {
+            await adapter.activate();
+            await receive(compileComplete + exit);
+            await util.sleep(exitDelay);
+            expect(events).to.eql(['app-exit']);
+        });
+
+        it('emits `app-exit` when the app starts and exits in the same chunk of output', async () => {
+            await adapter.activate();
+            await receive(`------ Compiling dev '' ------\r\n${compileComplete}${running}${exit}`);
+            await util.sleep(exitDelay);
+            expect(events).to.eql(['start', 'app-exit']);
+        });
+
+        it('emits `app-exit` on activation when the app exited before the sideload request finished', async () => {
+            await receive(runEnter);
+            await receive(compileComplete);
+            await receive(exit);
+            await util.sleep(exitDelay);
+            expect(events).to.eql([]);
+
+            await adapter.activate();
+            await util.sleep(exitDelay);
+            expect(events).to.eql(['app-exit']);
+        });
+
+        it('ignores the exit of the app that was running before this launch', async () => {
+            await receive(exit + compileComplete);
+            await receive(running);
+            await adapter.activate();
+            await util.sleep(exitDelay);
+            expect(events).to.eql(['start']);
+        });
+
+        it('does not emit `app-exit` on activation when the app was relaunched after exiting', async () => {
+            await receive(compileComplete + exit);
+            await receive(runEnter);
+            await adapter.activate();
+            await util.sleep(exitDelay);
+            expect(events).to.eql(['start']);
         });
     });
 });
