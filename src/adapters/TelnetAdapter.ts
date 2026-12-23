@@ -208,7 +208,7 @@ export class TelnetAdapter {
     private settleTelnetConnection(client: RokuDeploySocket, maxWaitMilliseconds = 400) {
         const startTime = new Date();
         this.logger.log('Waiting for telnet client to settle');
-        return new Promise<string>((resolve) => {
+        return new Promise<string>((resolve, reject) => {
             let timeoutStarted = false;
             let callCount = -1;
             let logs = '';
@@ -240,7 +240,9 @@ export class TelnetAdapter {
             // watch for different connection related events to start the timeout logic
             client.on('ready', startTimeout);
             client.on('end', startTimeout);
-            client.on('closed', startTimeout);
+
+            //a failed connection never settles
+            client.on('error', reject);
         });
     }
 
@@ -279,6 +281,44 @@ export class TelnetAdapter {
     }
 
     /**
+     * Milliseconds to wait before trying again when the console is temporarily unavailable
+     */
+    private consoleRetryDelay = 1000;
+
+    /**
+     * Open the telnet connection, and wait for it to settle
+     * @returns the socket, and the old logs the device sent while settling
+     */
+    private async connectSocket() {
+        //normalizeAdapterOptions guarantees `device` is a concrete device config
+        const device = this.options.device;
+        const port = this.options.brightScriptConsolePort;
+
+        const socket = this.createRokuDeploySocket({ device: device, port: port });
+        //this also keeps an 'error' listener attached for the socket's lifetime, so a post-connection
+        //socket error (e.g. ETIMEDOUT on device disconnect) can't crash the process
+        util.registerSocketLogging(socket, this.logger, 'RokuDeploySocket');
+
+        //listen for the close event
+        socket.on('close', () => {
+            this.emit('close');
+        });
+
+        try {
+            const settlePromise = this.settleTelnetConnection(socket);
+            socket.connect(() => {
+                this.logger.log(`Telnet connection established to ${util.getDeviceLabel(device)}:${port}`);
+                this.connected = true;
+                this.connectionDeferred.resolve();
+                this.emit('connected', this.connected);
+            });
+            return { socket: socket, settledLogs: await settlePromise };
+        } catch (e) {
+            throw new Error(`Error with connection to: ${util.getDeviceLabel(device)}:${port} \n\n ${(e as Error).message} `);
+        }
+    }
+
+    /**
      * Connect to the telnet session. This should be called before the channel is launched.
      */
     public async connect() {
@@ -293,31 +333,12 @@ export class TelnetAdapter {
             this.logger.log('Pressing home button');
             //force roku to return to home screen. This gives the roku adapter some security in knowing new messages won't be appearing during initialization
             await rokuDeploy.keyPress({ device: device, key: 'Home', ecpPort: this.options.remotePort });
-            let socket = this.createRokuDeploySocket({ device: device, port: this.options.brightScriptConsolePort });
-            util.registerSocketLogging(socket, this.logger, 'RokuDeploySocket');
 
-            //listen for the close event
-            socket.on('close', () => {
-                this.emit('close');
+            const { socket, settledLogs } = await util.retryConsoleConnection(() => this.connectSocket(), {
+                retryDelay: this.consoleRetryDelay,
+                isCancelled: () => this.isDestroyed,
+                logger: this.logger
             });
-
-            //if the connection fails, reject the connect promise.
-            //Use tryReject (not reject) because this handler persists for the socket's lifetime.
-            //After a successful connection the deferred is already resolved, so a post-connection
-            //socket error (e.g. ETIMEDOUT on device disconnect) must not crash the process.
-            socket.on('error', (err) => {
-                deferred.tryReject(new Error(`Error with connection to: ${util.getDeviceLabel(device)}:${this.options.brightScriptConsolePort} \n\n ${err.message} `));
-            });
-
-            const settlePromise = this.settleTelnetConnection(socket);
-            socket.connect(() => {
-                this.logger.log(`Telnet connection established to ${util.getDeviceLabel(device)}:${this.options.brightScriptConsolePort}`);
-                this.connected = true;
-                this.connectionDeferred.resolve();
-                this.emit('connected', this.connected);
-            });
-
-            const settledLogs = await settlePromise;
             if (settledLogs.trim().startsWith('Console connection is already in use.')) {
                 throw new SocketConnectionInUseError(`Telnet connection ${util.getDeviceLabel(device)}:${this.options.brightScriptConsolePort} already is use`, {
                     port: this.options.brightScriptConsolePort,

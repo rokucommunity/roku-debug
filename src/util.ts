@@ -457,6 +457,31 @@ class Util {
         });
     }
 
+    /**
+     * Connect to a device's console, trying again for a while if a Roku Cloud Emulator says it's temporarily unavailable.
+     * The emulator's gateway rejects the websocket with a 502 when nothing is listening on the port yet, or a 503 when the
+     * instance can't serve the connection right now. Any other failure is thrown right away.
+     */
+    public async retryConsoleConnection<T>(connect: () => Promise<T>, options: { retryDelay: number; isCancelled: () => boolean; logger: Logger }) {
+        const maxAttempts = 10;
+        for (let attempt = 1; ; attempt++) {
+            try {
+                return await connect();
+            } catch (e) {
+                //`ws` only exposes the status code in the error message
+                const isTemporary = /Unexpected server response: 50[23]\b/.test((e as Error)?.message);
+                if (!isTemporary || attempt >= maxAttempts) {
+                    throw e;
+                }
+                options.logger.warn(`Console is temporarily unavailable. Retrying in ${options.retryDelay}ms (attempt ${attempt} of ${maxAttempts})`, e);
+                await this.sleep(options.retryDelay);
+                if (options.isCancelled()) {
+                    throw e;
+                }
+            }
+        }
+    }
+
     public fence(data: string) {
         const fence = '--------------------';
         return `\n${fence}\n${data}\n${fence}\n`;
