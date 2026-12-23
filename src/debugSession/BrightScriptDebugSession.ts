@@ -892,6 +892,8 @@ export class BrightScriptDebugSession extends LoggingDebugSession {
             // eslint-disable-next-line @typescript-eslint/no-misused-promises
             this.rokuAdapter.on('app-exit', async () => {
                 this.resetSessionState();
+                //the app might have exited before it finished launching
+                this.sendLaunchProgress('end', 'App exited');
 
                 if (this.launchConfiguration.stopDebuggerOnAppExit) {
                     let message = `App exit event detected and launchConfiguration.stopDebuggerOnAppExit is true`;
@@ -1194,6 +1196,10 @@ export class BrightScriptDebugSession extends LoggingDebugSession {
         }
 
         const isConnected = this.rokuAdapter.once('app-ready');
+        let didAppExit = false;
+        const appExit = this.rokuAdapter.once('app-exit').then(() => {
+            didAppExit = true;
+        });
         const options: SideloadOptions = {
             device: this.launchConfiguration.device,
             password: this.launchConfiguration.password,
@@ -1243,11 +1249,16 @@ export class BrightScriptDebugSession extends LoggingDebugSession {
         let didTimeOut = false;
         await Promise.race([
             isConnected,
+            appExit,
             util.sleep(this.publishTimeout).then(() => {
                 didTimeOut = true;
             })
         ]);
         this.logger.log('Finished racing promises');
+        //the app exited before it connected. The 'app-exit' handler decides whether to shut down or to keep waiting for the app to be relaunched
+        if (didAppExit) {
+            return this.shutdownPromise;
+        }
         if (didTimeOut) {
             this.logger.warn('Timed out waiting for roku to connect');
         }

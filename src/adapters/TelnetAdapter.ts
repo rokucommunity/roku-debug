@@ -79,6 +79,7 @@ export class TelnetAdapter {
     public supportsConditionalBreakpoints = true;
     public supportsHitConditionalBreakpoints = true;
 
+    public once(eventName: 'app-exit'): Promise<void>;
     public once(eventName: 'app-ready'): Promise<void>;
     public once(eventName: 'connected'): Promise<boolean>;
     public once(eventName: string) {
@@ -153,10 +154,16 @@ export class TelnetAdapter {
     public isActivated = false;
 
     /**
-     * This will be set to true When the roku emits the [scrpt.ctx.run.enter] text,
+     * This will be set to true when the roku emits the `[scrpt.ctx.run.enter]` or `------ Running dev 'app' main ------` text,
      * which indicates that the app is running on the Roku
      */
     public isAppRunning = false;
+
+    /**
+     * Has the most recently launched app exited?
+     */
+    private hasAppExited = false;
+
     /**
      * Every time we get a message that ends with the debugger prompt,
      * this will be set to true. Otherwise, it will be set to false
@@ -167,6 +174,10 @@ export class TelnetAdapter {
         this.logger.log('Activate TelnetAdapter');
         this.isActivated = true;
         await this.handleStartupIfReady();
+        //the app already exited while we were waiting to be activated
+        if (this.hasAppExited) {
+            this.beginAppExit();
+        }
     }
 
     public async sendErrors() {
@@ -360,11 +371,15 @@ export class TelnetAdapter {
                 // short circuit after the output has been sent as console output
                 if (hasRuntimeError) {
                     this.logger.log('Detected runtime error in output', { responseText });
+                    //the app can start and crash in the same chunk of output
+                    this.trackAppLifecycle(responseText);
                     this.isAtDebuggerPrompt = true;
                     return;
                 }
 
                 this.compileErrorProcessor.processUnhandledLines(responseText);
+                //this must come after the compile error processing, because that can cancel a pending app exit
+                this.trackAppLifecycle(responseText);
 
                 if (this.isAtCannotContinue(responseText)) {
                     this.logger.log('is at cannot continue');
@@ -378,18 +393,6 @@ export class TelnetAdapter {
                 }
 
                 if (this.isActivated) {
-                    //watch for the start of the program
-                    if (/\[scrpt.ctx.run.enter\]/i.exec(responseText.trim())) {
-                        this.isAppRunning = true;
-                        this.logger.log('Running beacon detected', { responseText });
-                        void this.handleStartupIfReady();
-                    }
-
-                    //watch for the end of the program
-                    if (/\[beacon.report\] \|AppExitComplete/i.exec(responseText.trim())) {
-                        this.beginAppExit();
-                    }
-
                     //watch for debugger prompt output
                     if (util.endsWithDebuggerPrompt(responseText)) {
                         this.logger.log('Debugger prompt detected in', { responseText });
@@ -428,6 +431,35 @@ export class TelnetAdapter {
         }
         this.firstConnectDeferred.resolve();
         return deferred.promise;
+    }
+
+    /**
+     * Watch for the app starting and exiting. This must run even before we're activated: devices often finish launching the app
+     * before they respond to the sideload request, and these messages are only printed once per launch.
+     */
+    private trackAppLifecycle(responseText: string) {
+        for (const line of responseText.split(/\r?\n/g)) {
+            if (/\[beacon\.signal\] \|AppCompileComplete/i.test(line)) {
+                //this is a new launch, so any previous exit was from the app that was running before it
+                this.hasAppExited = false;
+
+            } else if (/\[scrpt\.ctx\.run\.enter\]|^-+ Running dev .*-+\s*$/i.test(line)) {
+                this.hasAppExited = false;
+                //most devices print both of these messages, so only handle the first one
+                if (!this.isAppRunning) {
+                    this.isAppRunning = true;
+                    this.logger.log('Running beacon detected', { line });
+                    void this.handleStartupIfReady();
+                }
+
+            } else if (/\[beacon\.report\] \|AppExitComplete/i.test(line)) {
+                this.hasAppExited = true;
+                this.isAppRunning = false;
+                if (this.isActivated) {
+                    this.beginAppExit();
+                }
+            }
+        }
     }
 
     private beginAppExit() {

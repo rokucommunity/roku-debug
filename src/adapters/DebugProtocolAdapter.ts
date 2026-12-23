@@ -535,6 +535,8 @@ export class DebugProtocolAdapter {
                     // Emit the completed io string.
                     this.findWaitForDebuggerPrompt(logResult.completed);
                     this.compileErrorProcessor.processUnhandledLines(logResult.completed);
+                    //this must come after the compile error processing, because that can cancel a pending app exit
+                    this.findEarlyAppExit(logResult.completed);
                     this.logger.debug('CompileClient data:', logResult.completed);
                     this.emit('unhandled-console-output', logResult.completed);
                 } else {
@@ -560,6 +562,33 @@ export class DebugProtocolAdapter {
         for (const line of lines) {
             if (/Waiting for debugger on \d+\.\d+\.\d+\.\d+:8081/g.exec(line)) {
                 this.emit('waiting-for-debugger');
+            }
+        }
+    }
+
+    /**
+     * Has the app compiled, but not opened the debug protocol port yet?
+     */
+    private isWaitingForDebugPort = false;
+
+    /**
+     * Watch for the app exiting before it opens the debug protocol port (like when it crashes during startup).
+     * After the port is open, the debug protocol client handles app exits instead.
+     *
+     * EXIT_USER_NAV is ignored because the user can leave the app and then come back to it, which resumes the launch.
+     */
+    private findEarlyAppExit(responseText: string) {
+        for (const line of responseText.split(/\r?\n/g)) {
+            if (/\[beacon\.signal\] \|AppCompileComplete/i.test(line)) {
+                this.isWaitingForDebugPort = true;
+
+            } else if (/Waiting for debugger on /i.test(line)) {
+                this.isWaitingForDebugPort = false;
+
+            } else if (this.isWaitingForDebugPort && /\[scrpt\.ctx\.run\.exit\]/i.test(line) && !/\bEXIT_USER_NAV\b/i.test(line)) {
+                this.isWaitingForDebugPort = false;
+                this.logger.log('App exited before opening the debug protocol port', { line });
+                this.beginAppExit();
             }
         }
     }

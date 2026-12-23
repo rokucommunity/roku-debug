@@ -3362,6 +3362,34 @@ describe('BrightScriptDebugSession', () => {
                 expect(session['launchProgressId']).to.be.undefined;
             });
 
+            async function testEarlyAppExit(stopDebuggerOnAppExit: boolean) {
+                setupLaunchStubs();
+                rokuAdapter.destroy = () => Promise.resolve();
+                launchConfiguration.stopDebuggerOnAppExit = stopDebuggerOnAppExit;
+                session['initRequestArgs'].supportsProgressReporting = true;
+
+                await session.launchRequest({} as any, launchConfiguration);
+                await (session as any).configurationDoneRequest({} as any, {} as any);
+                expect(events.filter(e => e instanceof ProgressEndEvent)).to.be.empty;
+
+                (rokuAdapter as TelnetAdapter)['emit']('app-exit');
+                //there's a slight delay before the progress is dismissed
+                await util.sleep(1_100);
+
+                expect(events.filter(e => e instanceof ProgressEndEvent)).to.have.lengthOf(1);
+                expect(session['shutdownPromise'] !== undefined).to.equal(stopDebuggerOnAppExit);
+            }
+
+            it('ends progress when the app exits before it starts and the session shuts down', async function() {
+                this.timeout(5000);
+                await testEarlyAppExit(true);
+            });
+
+            it('ends progress when the app exits before it starts and the session keeps running', async function() {
+                this.timeout(5000);
+                await testEarlyAppExit(false);
+            });
+
             it('sends no progress events when client does not support progress reporting', async function() {
                 this.timeout(5000);
                 setupLaunchStubs();
@@ -3654,6 +3682,20 @@ describe('BrightScriptDebugSession', () => {
 
             expect(shutdownStub.calledOnceWithExactly('Debug session cancelled: failed to connect to debug protocol control port.')).to.be.true;
             clock.restore();
+        });
+
+        it('stops waiting, without aborting the session, when the app exits before it connects', async () => {
+            session['publishTimeout'] = 60_000;
+            const shutdownStub = sinon.stub(session, 'shutdown').resolves();
+            rokuAdapter.connected = false;
+            sinon.stub(session.rokuDeploy, 'sideload').callsFake(() => {
+                (rokuAdapter as TelnetAdapter)['emit']('app-exit');
+                return Promise.resolve() as any;
+            });
+
+            await (session as any).publish();
+
+            expect(shutdownStub.called).to.be.false;
         });
 
         it('sends ChannelSideloadedEvent as soon as the sideload succeeds, before the debug protocol connects', async () => {
