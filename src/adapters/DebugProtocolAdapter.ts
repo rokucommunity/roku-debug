@@ -233,7 +233,7 @@ export class DebugProtocolAdapter {
      * @param maxWaitMilliseconds
      */
     private settleCompileClient(client: RokuDeploySocket, maxWaitMilliseconds = 400) {
-        return new Promise<string>((resolve) => {
+        return new Promise<string>((resolve, reject) => {
             let timeoutStarted = false;
             let callCount = -1;
             let logs = '';
@@ -264,7 +264,9 @@ export class DebugProtocolAdapter {
             // watch for different connection related events to start the timeout logic
             client.on('ready', startTimeout);
             client.on('end', startTimeout);
-            client.on('closed', startTimeout);
+
+            //a failed connection never settles
+            client.on('error', reject);
         });
     }
 
@@ -474,6 +476,43 @@ export class DebugProtocolAdapter {
     }
 
     private processingTelnetOutput = false;
+
+    /**
+     * Milliseconds to wait before trying again when the console is temporarily unavailable
+     */
+    private consoleRetryDelay = 1000;
+
+    /**
+     * Open the telnet connection used to gather compile info, and wait for it to settle
+     * @returns the old logs the device sent while settling
+     */
+    private async connectCompileClient() {
+        //normalizeAdapterOptions guarantees `device` is a concrete device config
+        const device = this.options.device;
+        const port = this.options.brightScriptConsolePort;
+        const deviceLabel = util.getDeviceLabel(device);
+
+        this.compileClient = this.createRokuDeploySocket({ device: device, port: port });
+        //this also keeps an 'error' listener attached for the socket's lifetime, so a post-connection
+        //socket error (e.g. ECONNRESET on device disconnect) can't crash the process
+        util.registerSocketLogging(this.compileClient, this.logger, 'CompileClient');
+
+        try {
+            const settlePromise = this.settleCompileClient(this.compileClient);
+            this.logger.info('Connecting via telnet to gather compile info', { device: deviceLabel, port: port });
+            this.compileClient.connect(() => {
+                this.logger.log(`CONNECTED via telnet to gather compile info`, { device: deviceLabel, port: port });
+            });
+
+            this.logger.debug('Waiting for the compile client to settle');
+            return await settlePromise;
+        } catch (e) {
+            //this socket is already dead, so destroy() shouldn't wait for it to close
+            this.compileClient = undefined;
+            throw new Error(`Error with connection to: ${deviceLabel}:${port} \n\n ${(e as Error).message} `);
+        }
+    }
+
     public async processTelnetOutput() {
         if (this.processingTelnetOutput) {
             return;
@@ -482,12 +521,7 @@ export class DebugProtocolAdapter {
 
         let deferred = defer();
         try {
-            //normalizeAdapterOptions guarantees `device` is a concrete device config
-            const device = this.options.device;
-            const deviceLabel = util.getDeviceLabel(device);
-
-            this.compileClient = this.createRokuDeploySocket({ device: device, port: this.options.brightScriptConsolePort });
-            util.registerSocketLogging(this.compileClient, this.logger, 'CompileClient');
+            const deviceLabel = util.getDeviceLabel(this.options.device);
 
             this.compileErrorProcessor.on('diagnostics', (errors) => {
                 this.compileClient.end();
@@ -498,20 +532,11 @@ export class DebugProtocolAdapter {
                 this.emit('launch-status', message);
             });
 
-            //if the connection fails, reject the connect promise.
-            //Use tryReject (not reject) because this handler persists for the socket's lifetime.
-            //After a successful connection the deferred is already resolved, so a post-connection
-            //socket error (e.g. ECONNRESET on device disconnect) must not crash the process.
-            this.compileClient.on('error', (err) => {
-                deferred.tryReject(new Error(`Error with connection to: ${deviceLabel}:${this.options.brightScriptConsolePort} \n\n ${err.message} `));
+            const settledLogs = await util.retryConsoleConnection(() => this.connectCompileClient(), {
+                retryDelay: this.consoleRetryDelay,
+                isCancelled: () => this.isDestroyed,
+                logger: this.logger
             });
-            this.logger.info('Connecting via telnet to gather compile info', { device: deviceLabel, port: this.options.brightScriptConsolePort });
-            this.compileClient.connect(() => {
-                this.logger.log(`CONNECTED via telnet to gather compile info`, { device: deviceLabel, port: this.options.brightScriptConsolePort });
-            });
-
-            this.logger.debug('Waiting for the compile client to settle');
-            const settledLogs = await this.settleCompileClient(this.compileClient);
             this.logger.debug('Compile client has settled');
             this.logger.trace('Settled logs:', settledLogs);
 

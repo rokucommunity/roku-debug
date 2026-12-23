@@ -11,6 +11,7 @@ import { rokuDeploy } from 'roku-deploy';
 import type { SocketOptions } from 'roku-deploy';
 import type { SinonStub } from 'sinon';
 import { util } from '../util';
+import { FakeRceConsoleServer } from '../FakeRceConsoleServer.spec';
 
 const sinon = createSandbox();
 
@@ -621,6 +622,38 @@ describe('TelnetAdapter ', () => {
                 device: { host: '127.0.0.1' },
                 port: 8085
             });
+        });
+    });
+
+    describe('when the console refuses the connection', () => {
+        let consoleServer: FakeRceConsoleServer;
+
+        async function useConsoleServer(...rejections: number[]) {
+            sinon.stub(rokuDeploy, 'keyPress').resolves();
+            consoleServer = new FakeRceConsoleServer(rejections);
+            adapter['options'].device = await consoleServer.start();
+            adapter['consoleRetryDelay'] = 10;
+        }
+
+        afterEach(async () => {
+            await adapter.destroy();
+            await consoleServer.stop();
+        });
+
+        //https://github.com/rokucommunity/vscode-brightscript-language/issues/913
+        it('rejects connect() instead of crashing the process', async () => {
+            await useConsoleServer(404);
+            const error = await adapter.connect().then(() => undefined, (e: Error) => e);
+            expect(error?.message).to.include('Error with connection to: ').and.to.include('Unexpected server response: 404');
+            expect(consoleServer.connectionCount).to.equal(1);
+            expect(adapter.connected).to.be.false;
+        });
+
+        it('retries when the cloud emulator is temporarily unavailable', async () => {
+            await useConsoleServer(503, 502);
+            await adapter.connect();
+            expect(consoleServer.connectionCount).to.equal(3);
+            expect(adapter.connected).to.be.true;
         });
     });
 

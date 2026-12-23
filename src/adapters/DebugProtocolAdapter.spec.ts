@@ -29,6 +29,7 @@ import type { AfterSendRequestEvent } from '../debugProtocol/client/DebugProtoco
 import { GenericV3Response } from '../debugProtocol/events/responses/GenericV3Response';
 import { RendezvousTracker } from '../RendezvousTracker';
 import { EventEmitter } from 'events';
+import { FakeRceConsoleServer } from '../FakeRceConsoleServer.spec';
 const sinon = createSandbox();
 
 /**
@@ -870,6 +871,52 @@ describe('DebugProtocolAdapter', function() {
             expect(adapter['compileClientClosed'].isResolved).to.be.false;
             adapter['compileClient'].emit('close');
             expect(adapter['compileClientClosed'].isResolved).to.be.true;
+        });
+
+        describe('when the console refuses the connection', () => {
+            let consoleServer: FakeRceConsoleServer;
+
+            async function useConsoleServer(...rejections: number[]) {
+                consoleServer = new FakeRceConsoleServer(rejections);
+                adapter['options'].device = await consoleServer.start();
+                adapter['consoleRetryDelay'] = 10;
+            }
+
+            afterEach(async () => {
+                await adapter.destroy();
+                await consoleServer.stop();
+            });
+
+            //https://github.com/rokucommunity/vscode-brightscript-language/issues/913
+            it('rejects connect() instead of crashing the process', async () => {
+                await useConsoleServer(404);
+                const error = await adapter.connect().then(() => undefined, (e: Error) => e);
+                expect(error?.message).to.include('Error with connection to: ').and.to.include('Unexpected server response: 404');
+                expect(consoleServer.connectionCount).to.equal(1);
+            });
+
+            it('retries when the cloud emulator is temporarily unavailable', async () => {
+                await useConsoleServer(503, 502);
+                await adapter.connect();
+                expect(consoleServer.connectionCount).to.equal(3);
+            });
+
+            it('gives up when the cloud emulator never becomes available', async () => {
+                await useConsoleServer(...new Array(100).fill(503));
+                const error = await adapter.connect().then(() => undefined, (e: Error) => e);
+                expect(error?.message).to.include('Unexpected server response: 503');
+                expect(consoleServer.connectionCount).to.equal(10);
+            });
+
+            it('stops retrying once the adapter is destroyed', async () => {
+                await useConsoleServer(...new Array(100).fill(503));
+                adapter['consoleRetryDelay'] = 100;
+                const connectPromise = adapter.connect().then(() => undefined, (e: Error) => e);
+                await util.sleep(50);
+                await adapter.destroy();
+                expect((await connectPromise)?.message).to.include('Unexpected server response: 503');
+                expect(consoleServer.connectionCount).to.equal(1);
+            });
         });
 
         describe('early app exit', () => {
